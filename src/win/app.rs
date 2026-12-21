@@ -82,7 +82,9 @@ struct Shared {
     capture_generation: AtomicU64,
     frame_gate: Mutex<StaticFrameGate>,
     region: Mutex<Option<TextBounds>>,
+    relative_region: Mutex<Option<TextBounds>>,
     target_hwnd: Mutex<isize>,
+    window_handles: Mutex<Vec<isize>>,
     overlay: Mutex<isize>,
     history: Mutex<isize>,
     panel: Mutex<isize>,
@@ -131,7 +133,9 @@ pub fn run() -> Result<()> {
         capture_generation: AtomicU64::new(0),
         frame_gate: Mutex::new(StaticFrameGate::new()),
         region: Mutex::new(None),
+        relative_region: Mutex::new(None),
         target_hwnd: Mutex::new(0),
+        window_handles: Mutex::new(vec![0]),
         overlay: Mutex::new(0),
         history: Mutex::new(0),
         panel: Mutex::new(0),
@@ -250,6 +254,7 @@ pub fn run() -> Result<()> {
     logger::info("载入设置与面板数据");
     load_settings_into_ui(panel_hwnd, &shared);
     refresh_dashboard(panel_hwnd, &shared);
+    refresh_window_list(panel_hwnd, &shared);
     logger::info("进入消息循环");
 
     unsafe {
@@ -863,30 +868,29 @@ fn start_capture(shared: &Arc<Shared>) {
     if shared.capturing.swap(true, Ordering::SeqCst) {
         return;
     }
+    let bound_handle = *shared.target_hwnd.lock().unwrap();
+    let has_bound = !is_own_window(shared, bound_handle) && capture::window_rect(bound_handle).is_some();
     let mut region = shared.region.lock().unwrap().clone();
-    if region.is_none() {
-        let handle = capture::foreground_handle();
-        *shared.target_hwnd.lock().unwrap() = handle;
-        if let Some(rect) = capture::window_rect(handle) {
-            let fallback = capture::bottom_thirty_percent(&rect);
-            region = Some(fallback.clone());
-            *shared.region.lock().unwrap() = Some(fallback.clone());
-            if let Ok(conn) = shared.db.lock() {
-                if let Ok(mut settings) = get_settings(&conn) {
-                    settings.capture.region = Some(fallback);
-                    let _ = save_settings(&conn, &settings);
-                }
-            }
-        }
-    } else {
+    if !has_bound && region.is_none() {
         let handle = capture::foreground_handle();
         if !is_own_window(shared, handle) {
             *shared.target_hwnd.lock().unwrap() = handle;
+            if let Some(rect) = capture::window_rect(handle) {
+                let fallback = capture::bottom_thirty_percent(&rect);
+                region = Some(fallback.clone());
+                *shared.region.lock().unwrap() = Some(fallback.clone());
+                if let Ok(conn) = shared.db.lock() {
+                    if let Ok(mut settings) = get_settings(&conn) {
+                        settings.capture.region = Some(fallback);
+                        let _ = save_settings(&conn, &settings);
+                    }
+                }
+            }
         }
     }
-    if region.is_none() {
+    if !has_bound && region.is_none() {
         shared.capturing.store(false, Ordering::SeqCst);
-        logger::warn("请先选择识别区域（或先切换到游戏窗口再开始）");
+        logger::warn("请先绑定游戏窗口或选择识别区域");
         return;
     }
     if let Ok(previous) = shared.capture_cancel.lock() {
@@ -924,7 +928,27 @@ fn capture_loop(shared: Arc<Shared>, cancel: Arc<AtomicBool>, generation: u64) {
             .and_then(|c| get_settings(&c).ok())
             .unwrap_or_default();
         let fps = settings.ocr.fps.clamp(1.0, 5.0);
-        let region = shared.region.lock().unwrap().clone();
+        let region = {
+            let bound = *shared.target_hwnd.lock().unwrap();
+            if !is_own_window(&shared, bound) {
+                if let Some(win_rect) = capture::window_rect(bound) {
+                    if let Some(rel) = shared.relative_region.lock().unwrap().clone() {
+                        Some(TextBounds {
+                            x: win_rect.x + rel.x,
+                            y: win_rect.y + rel.y,
+                            width: rel.width,
+                            height: rel.height,
+                        })
+                    } else {
+                        Some(capture::bottom_thirty_percent(&win_rect))
+                    }
+                } else {
+                    shared.region.lock().unwrap().clone()
+                }
+            } else {
+                shared.region.lock().unwrap().clone()
+            }
+        };
         if let Some(region) = region {
             let grabbed = grab_region(&region).or_else(|_| {
                 let handle = *shared.target_hwnd.lock().unwrap();
@@ -1006,6 +1030,19 @@ fn pick_region(shared: &Arc<Shared>, instance: windows::Win32::Foundation::HINST
         instance,
         Box::new(move |region| {
             if let Some(region) = region {
+                let bound = *shared_cb.target_hwnd.lock().unwrap();
+                if !is_own_window(&shared_cb, bound) {
+                    if let Some(win_rect) = capture::window_rect(bound) {
+                        *shared_cb.relative_region.lock().unwrap() = Some(TextBounds {
+                            x: region.x - win_rect.x,
+                            y: region.y - win_rect.y,
+                            width: region.width,
+                            height: region.height,
+                        });
+                    }
+                } else {
+                    *shared_cb.relative_region.lock().unwrap() = None;
+                }
                 *shared_cb.region.lock().unwrap() = Some(region.clone());
                 reset_capture_state(&shared_cb);
                 if let Ok(conn) = shared_cb.db.lock() {
@@ -1089,6 +1126,40 @@ fn update_overlay(shared: &Shared, source: &str, translated: &str) {
     }
 }
 
+fn refresh_window_list(hwnd: HWND, shared: &Shared) {
+    let current = *shared.target_hwnd.lock().unwrap();
+    let mut handles = vec![0isize];
+    let mut labels = vec!["未绑定窗口（屏幕区域模式）".to_string()];
+    for info in capture::list_windows() {
+        if is_own_window(shared, info.handle) {
+            continue;
+        }
+        let title = info.title.trim();
+        if title == "Program Manager"
+            || title == "Windows Input Experience"
+            || title == "Settings"
+            || title.is_empty()
+        {
+            continue;
+        }
+        let short: String = if title.chars().count() > 42 {
+            format!("{}…", title.chars().take(42).collect::<String>())
+        } else {
+            title.to_string()
+        };
+        handles.push(info.handle);
+        labels.push(short);
+    }
+    let sel = handles.iter().position(|&h| h == current).unwrap_or(0);
+    if sel == 0 && current != 0 {
+        *shared.target_hwnd.lock().unwrap() = 0;
+        *shared.relative_region.lock().unwrap() = None;
+    }
+    *shared.window_handles.lock().unwrap() = handles;
+    let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    fill_combo(hwnd, ID_TARGET_WIN, refs);
+    set_combo(hwnd, ID_TARGET_WIN, sel as i32);
+}
 fn is_own_window(shared: &Shared, handle: isize) -> bool {
     if handle == 0 {
         return true;
@@ -1133,7 +1204,7 @@ fn follow_overlay(shared: &Shared) {
 
 fn command_matches(id: isize, notify: u32) -> bool {
     match id {
-        ID_S_PRESET | ID_S_OCR | ID_R_SESSION | ID_R_FORMAT => notify == CBN_SELCHANGE,
+        ID_S_PRESET | ID_S_OCR | ID_R_SESSION | ID_R_FORMAT | ID_TARGET_WIN => notify == CBN_SELCHANGE,
         ID_G_SEARCH | ID_S_KEY | ID_S_URL => notify == EN_CHANGE,
         ID_G_LIST | ID_R_LIST | ID_RECENT => false,
         _ => notify == BN_CLICKED,
@@ -1167,6 +1238,30 @@ fn handle_command(hwnd: HWND, shared: &Arc<Shared>, id: isize) {
         }
         ID_START => start_capture(shared),
         ID_STOP => stop_capture(shared),
+        ID_WIN_REFRESH => refresh_window_list(hwnd, shared),
+        ID_TARGET_WIN => {
+            let sel = combo_sel(hwnd, ID_TARGET_WIN);
+            let handle = if sel >= 0 {
+                shared
+                    .window_handles
+                    .lock()
+                    .unwrap()
+                    .get(sel as usize)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            *shared.target_hwnd.lock().unwrap() = handle;
+            *shared.relative_region.lock().unwrap() = None;
+            reset_capture_state(shared);
+            if handle == 0 {
+                set_ctrl(hwnd, ID_STATUS, "已解除窗口绑定（使用屏幕区域）");
+            } else {
+                let title = ctrl_text(hwnd, ID_TARGET_WIN);
+                set_ctrl(hwnd, ID_STATUS, &format!("已绑定窗口：{title}"));
+            }
+        }
         ID_REGION => {
             let instance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
             pick_region(shared, windows::Win32::Foundation::HINSTANCE(instance.0));

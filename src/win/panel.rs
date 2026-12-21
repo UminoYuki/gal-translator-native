@@ -39,6 +39,8 @@ pub const ID_RECENT: isize = 1213;
 pub const ID_LOCK: isize = 1214;
 pub const ID_OVERLAY_VIS: isize = 1215;
 pub const ID_HISTORY_VIS: isize = 1216;
+pub const ID_TARGET_WIN: isize = 1217;
+pub const ID_WIN_REFRESH: isize = 1218;
 
 pub const ID_G_SEARCH: isize = 1301;
 pub const ID_G_SRC: isize = 1302;
@@ -237,6 +239,17 @@ pub fn build_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
         child(hwnd, instance, "BUTTON", "锁定叠加层", btn, ID_LOCK);
         child(hwnd, instance, "BUTTON", "叠加层", btn, ID_OVERLAY_VIS);
         child(hwnd, instance, "BUTTON", "历史窗", btn, ID_HISTORY_VIS);
+        child(
+            hwnd,
+            instance,
+            "COMBOBOX",
+            "",
+            WINDOW_STYLE(
+                CBS_DROPDOWNLIST as u32 | CBS_HASSTRINGS as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
+            ),
+            ID_TARGET_WIN,
+        );
+        child(hwnd, instance, "BUTTON", "刷新窗口", btn, ID_WIN_REFRESH);
         child(hwnd, instance, "EDIT", "", edit, ID_MANUAL);
         child(hwnd, instance, "BUTTON", "翻译", btn, ID_MANUAL_GO);
         child(hwnd, instance, "EDIT", "", multi, ID_PREVIEW_SRC);
@@ -392,6 +405,8 @@ pub fn build_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
             ID_LOCK,
             ID_OVERLAY_VIS,
             ID_HISTORY_VIS,
+            ID_TARGET_WIN,
+            ID_WIN_REFRESH,
             ID_MANUAL,
             ID_MANUAL_GO,
             ID_PREVIEW_SRC,
@@ -490,6 +505,7 @@ pub fn build_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
         style_combo(hwnd, ID_S_OCR);
         style_combo(hwnd, ID_R_SESSION);
         style_combo(hwnd, ID_R_FORMAT);
+        style_combo(hwnd, ID_TARGET_WIN);
         set_text(GetDlgItem(hwnd, ID_MANUAL as i32).unwrap_or_default(), "");
         let _ = send_msg(
             GetDlgItem(hwnd, ID_MANUAL as i32).unwrap_or_default(),
@@ -633,6 +649,8 @@ const DASH: &[isize] = &[
     ID_LOCK,
     ID_OVERLAY_VIS,
     ID_HISTORY_VIS,
+    ID_TARGET_WIN,
+    ID_WIN_REFRESH,
     ID_MANUAL,
     ID_MANUAL_GO,
     ID_PREVIEW_SRC,
@@ -748,6 +766,8 @@ pub fn layout(hwnd: HWND, tab: i32) {
                 place(hwnd, ID_LOCK, x, 84, 110, 28);
                 place(hwnd, ID_OVERLAY_VIS, x + 118, 84, 90, 28);
                 place(hwnd, ID_HISTORY_VIS, x + 216, 84, 90, 28);
+                place(hwnd, ID_TARGET_WIN, x + 314, 84, (cw - 394).max(160), 28);
+                place(hwnd, ID_WIN_REFRESH, x + cw - 72, 84, 72, 28);
                 place(hwnd, ID_MANUAL, x, 122, cw - 90, 28);
                 place(hwnd, ID_MANUAL_GO, x + cw - 82, 122, 82, 28);
                 place(hwnd, ID_LBL_SRC, x, 156, 80, 18);
