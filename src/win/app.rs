@@ -203,6 +203,19 @@ pub fn run() -> Result<()> {
         logger::info(&format!("叠加层已创建 hwnd={:p}", overlay_win.hwnd.0));
     }
     *shared.overlay.lock().unwrap() = overlay_win.hwnd.0 as isize;
+    let shared_overlay_move = shared.clone();
+    overlay::set_on_move(
+        overlay_win.hwnd,
+        Box::new(move |x, y| {
+            if let Ok(conn) = shared_overlay_move.db.lock() {
+                if let Ok(mut s) = get_settings(&conn) {
+                    s.overlay.offset_x = x as f64;
+                    s.overlay.offset_y = y as f64;
+                    let _ = save_settings(&conn, &s);
+                }
+            }
+        }),
+    );
 
     logger::info("创建历史窗口");
     let shared_hist = shared.clone();
@@ -1187,6 +1200,9 @@ fn handle_command(hwnd: HWND, shared: &Arc<Shared>, id: isize) {
             };
             let overlay = HWND(*shared.overlay.lock().unwrap() as *mut _);
             overlay::apply_lock(overlay, locked);
+            if !locked {
+                overlay::set_visible(overlay, true);
+            }
         }
         ID_OVERLAY_VIS => {
             let overlay = HWND(*shared.overlay.lock().unwrap() as *mut _);
