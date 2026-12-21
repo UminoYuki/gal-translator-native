@@ -176,6 +176,7 @@ dependencies = [
 name = "gal-translator-native"
 version = "1.0.0"
 dependencies = [
+ "native-tls",
  "rusqlite",
  "serde",
  "serde_json",

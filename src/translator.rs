@@ -35,6 +35,16 @@ pub fn endpoint(base_url: &str) -> String {
     }
 }
 
+#[cfg(windows)]
+fn agent(timeout_ms: u64) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_millis(timeout_ms));
+    if let Ok(connector) = native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(std::sync::Arc::new(connector));
+    }
+    builder.build()
+}
+
+#[cfg(not(windows))]
 fn agent(timeout_ms: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(Duration::from_millis(timeout_ms))
