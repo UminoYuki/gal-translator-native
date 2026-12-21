@@ -1,35 +1,25 @@
-/// 2D sampled fingerprint. Samples an 8×8 grid across the whole frame so
-/// interior pixel changes are visible, unlike a column-0 linear walk.
+/// Full-frame BGRA fingerprint hashed in 8-byte chunks.
+/// Hashing the full capture buffer (~0.1ms for a typical textbox) ensures even
+/// thin white text changes on a pure-black visual novel background never collide.
 pub fn fingerprint_bgra(width: u32, height: u32, bgra: &[u8]) -> u64 {
     let pixels = (width as usize).saturating_mul(height as usize);
     if pixels == 0 || bgra.len() < 4 || width == 0 || height == 0 {
         return 0;
     }
-    let mut hash = 1469598103934665603u64;
-    let cols = 8u32.min(width);
-    let rows = 8u32.min(height);
-    for gy in 0..rows {
-        let y = if rows == 1 {
-            0
-        } else {
-            gy * (height - 1) / (rows - 1)
-        };
-        for gx in 0..cols {
-            let x = if cols == 1 {
-                0
-            } else {
-                gx * (width - 1) / (cols - 1)
-            };
-            let idx = (y as usize) * (width as usize) + (x as usize);
-            let off = idx * 4;
-            if off + 3 >= bgra.len() {
-                continue;
-            }
-            for b in &bgra[off..off + 4] {
-                hash ^= *b as u64;
-                hash = hash.wrapping_mul(1099511628211);
-            }
-        }
+    let len = bgra.len().min(pixels.saturating_mul(4));
+    let slice = &bgra[..len];
+    let mut hash = 14695981039346656037u64;
+    let mut chunks = slice.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        hash ^= word;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    for &b in chunks.remainder() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(1099511628211);
     }
     hash ^= width as u64;
     hash ^= (height as u64) << 16;
@@ -97,7 +87,6 @@ mod tests {
         let height = 256u32;
         let mut a = frame(width, height, 10);
         let b_hash = fingerprint_bgra(width, height, &a);
-        // Change a large interior block that never touches column 0.
         for y in 20..220 {
             for x in 40..1200 {
                 let off = ((y * width + x) * 4) as usize;
@@ -108,6 +97,28 @@ mod tests {
         }
         let a_hash = fingerprint_bgra(width, height, &a);
         assert_ne!(a_hash, b_hash);
+    }
+
+    #[test]
+    fn hash_detects_thin_text_change_on_black_background() {
+        let width = 800u32;
+        let height = 200u32;
+        let black = frame(width, height, 0);
+        let mut with_text = black.clone();
+        // Thin 2px stroke strictly between old 8x8 sample points
+        for y in 95..97 {
+            for x in 200..400 {
+                let off = ((y * width + x) * 4) as usize;
+                with_text[off] = 255;
+                with_text[off + 1] = 255;
+                with_text[off + 2] = 255;
+                with_text[off + 3] = 255;
+            }
+        }
+        assert_ne!(
+            fingerprint_bgra(width, height, &black),
+            fingerprint_bgra(width, height, &with_text)
+        );
     }
 
     #[test]

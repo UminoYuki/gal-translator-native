@@ -879,7 +879,10 @@ fn start_capture(shared: &Arc<Shared>) {
             }
         }
     } else {
-        *shared.target_hwnd.lock().unwrap() = capture::foreground_handle();
+        let handle = capture::foreground_handle();
+        if !is_own_window(shared, handle) {
+            *shared.target_hwnd.lock().unwrap() = handle;
+        }
     }
     if region.is_none() {
         shared.capturing.store(false, Ordering::SeqCst);
@@ -1086,8 +1089,21 @@ fn update_overlay(shared: &Shared, source: &str, translated: &str) {
     }
 }
 
+fn is_own_window(shared: &Shared, handle: isize) -> bool {
+    if handle == 0 {
+        return true;
+    }
+    let panel = *shared.panel.lock().unwrap();
+    let overlay = *shared.overlay.lock().unwrap();
+    let history = *shared.history.lock().unwrap();
+    handle == panel || handle == overlay || handle == history
+}
+
 fn follow_overlay(shared: &Shared) {
     let handle = *shared.target_hwnd.lock().unwrap();
+    if is_own_window(shared, handle) {
+        return;
+    }
     let Some(rect) = capture::window_rect(handle) else {
         return;
     };
@@ -1100,7 +1116,8 @@ fn follow_overlay(shared: &Shared) {
         get_settings(&conn).ok()
     };
     if let Some(settings) = settings {
-        if settings.capture.follow_window {
+        let has_custom_pos = settings.overlay.offset_x != 0.0 || settings.overlay.offset_y != 0.0;
+        if settings.capture.follow_window && settings.overlay.locked && !has_custom_pos {
             overlay::follow_rect(
                 hwnd,
                 rect.x as i32,
