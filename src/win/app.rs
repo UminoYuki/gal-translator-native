@@ -255,6 +255,7 @@ pub fn run() -> Result<()> {
     load_settings_into_ui(panel_hwnd, &shared);
     refresh_dashboard(panel_hwnd, &shared);
     refresh_window_list(panel_hwnd, &shared);
+    set_ctrl(panel_hwnd, ID_LOCK, if settings.overlay.locked { "解锁字幕拖动" } else { "锁定字幕位置" });
     logger::info("进入消息循环");
 
     unsafe {
@@ -1312,6 +1313,7 @@ fn handle_command(hwnd: HWND, shared: &Arc<Shared>, id: isize) {
             };
             let overlay = HWND(*shared.overlay.lock().unwrap() as *mut _);
             overlay::apply_lock(overlay, locked);
+            set_ctrl(hwnd, ID_LOCK, if locked { "解锁字幕拖动" } else { "锁定字幕位置" });
             if !locked {
                 overlay::set_visible(overlay, true);
             }

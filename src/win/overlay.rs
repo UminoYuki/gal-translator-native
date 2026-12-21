@@ -20,11 +20,11 @@ use windows::Win32::Graphics::GdiPlus::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, LoadCursorW, RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GetWindowRect, LoadCursorW, RegisterClassW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
     GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_CAPTURECHANGED,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_CAPTURECHANGED,
     WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -150,6 +150,7 @@ pub fn create(
             on_move: None,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         apply_lock(hwnd, settings.locked);
         render(hwnd);
         // Stay hidden until there is source/translated text, matching the original overlay.
@@ -233,14 +234,32 @@ pub fn follow_rect(
     overlay_w: i32,
     overlay_h: i32,
 ) {
-    let px = x + ((width - overlay_w) / 2).max(0);
-    let py = y + height - overlay_h - ((height as f64) * 0.06).round() as i32;
     unsafe {
+        let mut rc = RECT::default();
+        let (cur_w, cur_h) = if GetWindowRect(hwnd, &mut rc).is_ok()
+            && (rc.right - rc.left) > 40
+            && (rc.bottom - rc.top) > 40
+        {
+            (rc.right - rc.left, rc.bottom - rc.top)
+        } else {
+            (overlay_w.max(560), overlay_h.max(110))
+        };
+        let wa = work_area();
+        let max_x = (wa.right - cur_w - 8).max(wa.left + 8);
+        let px = (x + (width - cur_w) / 2).clamp(wa.left + 8, max_x);
+        // Prefer docking right below the game window so it never covers game UI;
+        // if the game window reaches the bottom of the screen, align cleanly inside its bottom edge.
+        let below_y = y + height + 8;
+        let py = if below_y + cur_h <= wa.bottom - 4 {
+            below_y
+        } else {
+            (y + height - cur_h - 14).clamp(wa.top + 8, (wa.bottom - cur_h - 8).max(wa.top + 8))
+        };
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            px.max(x),
-            py.max(y),
+            px,
+            py,
             0,
             0,
             SWP_NOSIZE | SWP_NOACTIVATE,
